@@ -13,3 +13,7 @@ logs/
 
 # Local visual verification screenshots
 artifacts/
+
+.DS_Store
+
+._*

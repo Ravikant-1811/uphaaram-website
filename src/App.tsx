@@ -1,6 +1,47 @@
-import { useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { readLocation, decodeCollection, searchProducts, readSavedGifts } from "./siteLogic";
 import { giftCategories, categoryHref, faqs } from "./content";
 import { products, productHref, formatPrice, collectionNames, type Product } from "./catalog";
+
+const SavedGiftsContext = createContext<{ saved: string[]; toggle: (id: string) => void; clear: () => void }>({ saved: [], toggle: () => {}, clear: () => {} });
+function useDialog(open: boolean, close: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const focusable = () => Array.from(ref.current?.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex="0"]') || []).filter(element => element.getClientRects().length && !element.hasAttribute("disabled"));
+    let innerFocusFrame = 0;
+    const focusFrame = requestAnimationFrame(() => { innerFocusFrame = requestAnimationFrame(() => focusable()[0]?.focus()); });
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); closeRef.current(); }
+      if (event.key === "Tab") {
+        const controls = focusable(); const first = controls[0]; const last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+        else if (!ref.current?.contains(document.activeElement) || (!event.shiftKey && document.activeElement === last)) { event.preventDefault(); first?.focus(); }
+      }
+    };
+    const closeOnNavigation = () => closeRef.current();
+    const desktop = window.matchMedia("(min-width: 761px)");
+    const resize = () => { if (desktop.matches) closeRef.current(); };
+    document.addEventListener("keydown", key);
+    window.addEventListener("hashchange", closeOnNavigation);
+    desktop.addEventListener("change", resize);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      cancelAnimationFrame(innerFocusFrame);
+      document.body.style.overflow = overflow;
+      document.removeEventListener("keydown", key);
+      window.removeEventListener("hashchange", closeOnNavigation);
+      desktop.removeEventListener("change", resize);
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [open]);
+  return ref;
+}
 
 const photos = {
   hero: "/assets/products/premium-10x10.webp",
@@ -51,7 +92,7 @@ function ButtonLink({ href, children, secondary = false, light = false, classNam
 
 function Header() {
   const [open, setOpen] = useState(false);
-  useEffect(() => setOpen(false), []);
+  const drawerRef = useDialog(open, () => setOpen(false));
   const nav = [["Shop", "shop"], ["Festive", "festive"], ["Wedding", "wedding"], ["Corporate", "corporate"]];
   return <>
     <div className="announcement"><span>Handcrafted Gifts</span><i /> <span>Customisation Available</span><em>Curated with love for every celebration</em></div>
@@ -60,10 +101,10 @@ function Header() {
         <div className="nav-left">{nav.map(([label, route]) => <a key={route} href={`#${route}`}>{label}</a>)}</div>
         <Logo />
         <div className="nav-right"><a href="#custom">Custom Gifting</a><a href="#about">About</a><a className="icon-link" href="#search" aria-label="Search"><Icon name="search" /></a><a className="icon-link" href="#wishlist" aria-label="Saved gifts"><Icon name="heart" /></a><a className="enquire-link" href="https://wa.me/919773137420" target="_blank" rel="noreferrer"><Icon name="whatsapp" size={18} /> Enquire</a></div>
-        <div className="mobile-actions"><a href="#search" aria-label="Search"><Icon name="search" /></a><a href="https://wa.me/919773137420" aria-label="WhatsApp"><Icon name="whatsapp" /></a><button onClick={() => setOpen(true)} aria-label="Open menu"><Icon name="menu" size={24} /></button></div>
+        <div className="mobile-actions"><a href="#search" aria-label="Search"><Icon name="search" /></a><a href="https://wa.me/919773137420" aria-label="WhatsApp"><Icon name="whatsapp" /></a><button onClick={() => setOpen(true)} aria-expanded={open} aria-controls="mobile-navigation" aria-label="Open menu"><Icon name="menu" size={24} /></button></div>
       </nav>
     </header>
-    <div className={`mobile-drawer ${open ? "open" : ""}`} aria-hidden={!open}>
+    <div id="mobile-navigation" ref={drawerRef} className={`mobile-drawer ${open ? "open" : ""}`} role="dialog" aria-modal={open || undefined} aria-label="Navigation menu" aria-hidden={!open} inert={!open} onClick={event => { if ((event.target as HTMLElement).closest("a")) setOpen(false); }}>
       <button className="drawer-close" onClick={() => setOpen(false)} aria-label="Close menu"><Icon name="close" size={26} /></button>
       <Logo />
       <div className="drawer-links">{[...nav, ["Custom Gifting", "custom"], ["About Uphaaram", "about"], ["Contact", "contact"], ["FAQs", "faq"]].map(([label, route], i) => <a href={`#${route}`} onClick={() => setOpen(false)} key={route}><span>0{i + 1}</span>{label}<Icon name="arrow" /></a>)}</div>
@@ -80,7 +121,8 @@ function SectionHeading({ eyebrow, title, text, align = "center", light = false 
 }
 
 function ProductCard({ product }: { product: Product; index?: number }) {
-  return <article className="product-card">
+  const { saved, toggle } = useContext(SavedGiftsContext);
+  return <article className="product-card"><button className="save-gift" type="button" aria-label={`${saved.includes(product.id) ? "Unsave" : "Save"} ${product.name}`} aria-pressed={saved.includes(product.id)} onClick={() => toggle(product.id)}><Icon name="heart" size={19} /></button>
     <a href={productHref(product.id)} className="product-image">
       <img src={product.image} alt={product.name} loading="lazy" />
       <span className="custom-badge">CUSTOMISABLE</span><span className="quick-view">VIEW GIFT</span>
@@ -150,15 +192,16 @@ function HamperBuilder() {
   return <section className="section builder">
     <SectionHeading eyebrow="A GIFT, UNIQUELY YOURS" title={<>Curate your perfect <em>hamper</em></>} text="Choose every detail. We'll bring it together beautifully." />
     <div className="builder-shell">
-      <div className="builder-progress">{["Select Occasion", "Choose Hamper", "Pick Products", "Personalise", "Send Enquiry"].map((s, i) => <button key={s} className={i === 2 ? "active" : i < 2 ? "done" : ""}><span>{i < 2 ? "✓" : i + 1}</span>{s}</button>)}</div>
+      <div className="builder-intro"><p className="eyebrow">YOUR HAMPER PREFERENCES</p><p>Pick your favourites, then share them with us on WhatsApp. Availability and any upgrade charges are confirmed on enquiry.</p></div>
       <div className="builder-body">
         <div className="builder-visual"><img src={photos.hero} alt="Your curated premium hamper" /><div className="selected-count">{selected.length}<span>items<br />selected</span></div></div>
-        <div className="builder-options"><p className="eyebrow">STEP 3 · PICK YOUR PRODUCTS</p><h3>What would you like to add?</h3>
-          <div className="category-tabs">{hamperOptions.map((o, i) => <button className={category === i ? "active" : ""} onClick={() => setCategory(i)} key={o.category}>{o.category}</button>)}</div>
-          <div className="option-list">{hamperOptions[category].items.map(item => <button className={selected.includes(item) ? "selected" : ""} onClick={() => toggle(item)} key={item}><span>{selected.includes(item) ? "✓" : "+"}</span>{item}</button>)}</div>
-          <div className="hamper-total"><div><p>YOUR CURATED HAMPER</p><strong>Price on enquiry</strong><span>Final price after confirmation</span></div><ButtonLink href="#contact">Continue</ButtonLink></div>
+        <div className="builder-options"><p className="eyebrow">PICK YOUR FAVOURITES</p><h3>What would you like to add?</h3>
+          <div className="category-tabs">{hamperOptions.map((o, i) => <button className={category === i ? "active" : ""} aria-pressed={category === i} onClick={() => setCategory(i)} key={o.category}>{o.category}</button>)}</div>
+          <div className="option-list">{hamperOptions[category].items.map(item => <button className={selected.includes(item) ? "selected" : ""} aria-pressed={selected.includes(item)} onClick={() => toggle(item)} key={item}><span>{selected.includes(item) ? "✓" : "+"}</span>{item}</button>)}</div>
+          <div className="hamper-total"><div><p>YOUR CURATED HAMPER</p><strong>Price on enquiry</strong><span>Final price after confirmation</span></div><a className="btn btn-primary" href={`https://wa.me/919773137420?text=${encodeURIComponent(`Hi Uphaaram, I would like a custom hamper. My preferences: ${selected.length ? selected.join(", ") : "Please help me choose"}. Please confirm options and pricing.`)}`}>Enquire on WhatsApp<Icon name="arrow" /></a></div>
         </div>
       </div>
+      <p className="builder-selection" role="status">Selected: {selected.length ? selected.join(", ") : "No preferences selected"}</p>
     </div>
   </section>;
 }
@@ -199,7 +242,7 @@ function WhatsAppCta() {
 }
 
 function Home() {
-  return <><Hero /><ShopCategories /><SignatureCollections /><Story /><Personalisation /><HamperBuilder /><FestiveSection /><Corporate /><Wedding /><WhyUs /><section className="section bestsellers"><div className="heading-row"><SectionHeading eyebrow="THE UPHAARAM EDIT" title={<>Gifts worth <em>remembering</em></>} align="left" /><ButtonLink href="#shop" secondary>Explore Gifts</ButtonLink></div><div className="product-grid">{[...collections].reverse().map(p => <ProductCard product={p} key={p.name} />)}</div></section><Instagram /><WhatsAppCta /></>;
+  return <main><Hero /><ShopCategories /><SignatureCollections /><Story /><Personalisation /><HamperBuilder /><FestiveSection /><Corporate /><Wedding /><WhyUs /><section className="section bestsellers"><div className="heading-row"><SectionHeading eyebrow="THE UPHAARAM EDIT" title={<>Gifts worth <em>remembering</em></>} align="left" /><ButtonLink href="#shop" secondary>Explore Gifts</ButtonLink></div><div className="product-grid">{[...collections].reverse().map(p => <ProductCard product={p} key={p.name} />)}</div></section><Instagram /><WhatsAppCta /></main>;
 }
 
 type LandingData = {
@@ -291,7 +334,7 @@ function Form({ corporate = false, category = "" }: { corporate?: boolean; categ
     <div><label>Name<input name="Name" placeholder="Your full name" required autoComplete="name" /></label><label>Phone<input name="Phone" placeholder="+91" type="tel" autoComplete="tel" /></label></div>
     <div><label>Email<input name="Email" placeholder="you@email.com" type="email" required autoComplete="email" /></label><label>{corporate ? "Company" : "Occasion / category"}<input name={corporate ? "Company" : "Occasion / category"} defaultValue={category} placeholder={corporate ? "Company name" : "e.g. Wedding, Diwali"} /></label></div>
     <div><label>Budget<select name="Budget" defaultValue=""><option value="" disabled>Select a range</option><option>Under ₹1,000</option><option>₹1,000 – ₹2,500</option><option>₹2,500 – ₹5,000</option><option>Above ₹5,000</option></select></label><label>Quantity<input name="Quantity" placeholder="Number of gifts" type="number" min="1" /></label></div>
-    <div><label>Delivery City<input name="Delivery City" placeholder="City" /></label><label>Required Date<input name="Required Date" type="date" /></label></div>
+    <div><label>Delivery City<input name="Delivery City" placeholder="City" /></label><label>Required Date<input name="Required Date" type="date" min={new Date().toLocaleDateString("en-CA")} /></label></div>
     <label>Tell us what you have in mind<textarea name="Message" rows={4} required placeholder="Share the occasion, style and any personalisation you would love..." /></label>
     <p className="form-note">This opens your email app with your enquiry. Send the email there to get in touch.</p>
     <button className="btn btn-primary" type="submit">Prepare Email Enquiry<Icon name="arrow" /></button>
@@ -310,19 +353,19 @@ function CategoryPage({ slug }: { slug: string }) {
   const category = giftCategories.find(item => item.slug === slug);
   if (!category) return <main className="simple-page"><h1>Category not found</h1><ButtonLink href="#shop">Explore Categories</ButtonLink></main>;
   const categoryProducts = products.filter(product => product.collection === category.name);
-  return <main className="inner-page category-page"><div className="breadcrumbs"><a href="#home">Home</a><span>/</span><a href="#shop">Shop by Category</a><span>/</span><b>{category.name}</b></div><section className="simple-hero"><p className="eyebrow">{category.group}</p><h1>{category.name}</h1><p>{category.description}</p><p>Tell us your ideas, quantity and budget. We’ll help you explore suitable options and confirm availability, pricing and delivery before you order.</p><ButtonLink href="#enquiry">Enquire About {category.name}</ButtonLink></section>{categoryProducts.length > 0 && <section className="section"><SectionHeading eyebrow="THE DIWALI COLLECTION" title={category.name} /><div className="product-grid">{categoryProducts.map(product => <ProductCard product={product} key={product.id} />)}</div></section>}<section id="enquiry" className="form-section"><div><p className="eyebrow">LET’S MAKE EVERY GIFT SPECIAL</p><h2>A thoughtful gift,<br /><em>with your story.</em></h2><p>Share your requirements with our gifting studio in Vadodara. Pan India shipping available.</p><a href="https://wa.me/919773137420" className="text-link dark"><Icon name="whatsapp" /> Enquire on WhatsApp</a></div><Form category={category.name} /></section><ShopCategories /></main>;
+  return <main className="inner-page category-page"><div className="breadcrumbs"><a href="#home">Home</a><span>/</span><a href="#shop">Shop by Category</a><span>/</span><b>{category.name}</b></div><section className="simple-hero"><p className="eyebrow">{category.group}</p><h1>{category.name}</h1><p>{category.description}</p><p>Tell us your ideas, quantity and budget. We’ll help you explore suitable options and confirm availability, pricing and delivery before you order.</p><ButtonLink href={`#category/${category.slug}?section=enquiry`}>Enquire About {category.name}</ButtonLink></section>{categoryProducts.length > 0 && <section className="section"><SectionHeading eyebrow="THE DIWALI COLLECTION" title={category.name} /><div className="product-grid">{categoryProducts.map(product => <ProductCard product={product} key={product.id} />)}</div></section>}<section id="enquiry" className="form-section"><div><p className="eyebrow">LET’S MAKE EVERY GIFT SPECIAL</p><h2>A thoughtful gift,<br /><em>with your story.</em></h2><p>Share your requirements with our gifting studio in Vadodara. Pan India shipping available.</p><a href="https://wa.me/919773137420" className="text-link dark"><Icon name="whatsapp" /> Enquire on WhatsApp</a></div><Form category={category.name} /></section><ShopCategories /></main>;
 }
 
 function EditorialPage({ type }: { type: keyof typeof pageData }) {
   const data = { ...pageData[type], sectionEyebrow: "THE DIWALI COLLECTION", sectionTitle: "Explore our gift collections", sectionCopy: "Mini, Basic, Classic, Premium and Traditional hampers.", categories: giftCategories.map(category => ({ title: category.name, text: category.description, image: category.image, route: categoryHref(category.slug) })) };
   return <main className="inner-page">
-    <section className="inner-hero"><div><p className="eyebrow">{data.eyebrow}</p><h1>{data.title}</h1><p>{data.intro}</p><div className="hero-actions"><ButtonLink href="#enquiry">Begin an Enquiry</ButtonLink><ButtonLink href="#collection" secondary>Explore Gifts</ButtonLink></div></div><div><img src={data.image} alt={data.eyebrow} /></div></section>
+    <section className="inner-hero"><div><p className="eyebrow">{data.eyebrow}</p><h1>{data.title}</h1><p>{data.intro}</p><div className="hero-actions"><ButtonLink href={`#${type}?section=enquiry`}>Begin an Enquiry</ButtonLink><ButtonLink href="#collection" secondary>Explore Gifts</ButtonLink></div></div><div><img src={data.image} alt={data.eyebrow} /></div></section>
     <section className="landing-categories section"><SectionHeading eyebrow={data.sectionEyebrow} title={data.sectionTitle} text={data.sectionCopy} /><div className="landing-grid">{data.categories.map((category, index) => <a href={category.route} className="landing-card" key={category.title}><div><img src={category.image} alt={category.title} /><span>0{index + 1}</span></div><h3>{category.title}</h3><p>{category.text}</p><i><Icon name="arrow" /></i></a>)}</div></section>
     <section className="service-band"><div><p className="eyebrow">{type === "corporate" ? "BUILT FOR BUSINESS" : "MADE AROUND YOU"}</p><h2>{type === "corporate" ? <>From one thoughtful brief<br /><em>to every doorstep.</em></> : <>Personal from the first detail<br /><em>to the final ribbon.</em></>}</h2></div><div className="service-features">{data.features.map((feature, index) => <span key={feature}><b>0{index + 1}</b>{feature}</span>)}</div></section>
     <section className="process section"><SectionHeading eyebrow="HOW IT WORKS" title={type === "corporate" ? <>Seamless, from brief <em>to delivery</em></> : <>Your idea, <em>beautifully brought to life</em></>} /><div className="process-grid">{processSteps.map(([title, copy], i) => <div key={title}><span>0{i + 1}</span><h3>{title}</h3><p>{copy}</p></div>)}</div></section>
     {type === "custom" && <HamperBuilder />}
     <section className="editorial-gallery section"><div className="gallery-tall"><img src={data.categories[1].image} alt={`${data.eyebrow} detail`} /></div><div className="gallery-copy"><p className="eyebrow">CRAFTED WITH CARE</p><h2>Quiet details.<br /><em>Lasting impressions.</em></h2><p>Every gift is assembled by hand, layered with thoughtful details and finished only when it feels completely right.</p><img src={data.categories[3].image} alt="Uphaaram collection detail" /></div><div className="gallery-small"><img src={data.categories[4].image} alt={`${data.eyebrow} presentation`} /></div></section>
-    <section id="enquiry" className="form-section"><div><p className="eyebrow">LET'S CREATE TOGETHER</p><h2>{type === "corporate" ? <>A proposal, crafted<br /><em>for your brand.</em></> : <>Tell us what you're<br /><em>celebrating.</em></>}</h2><p>Share a few details and our gifting team will get back to you within one business day.</p><a href="https://wa.me/919773137420" className="text-link dark"><Icon name="whatsapp" /> Or chat on WhatsApp</a></div><Form corporate={type === "corporate"} /></section>
+    <section id="enquiry" className="form-section"><div><p className="eyebrow">LET'S CREATE TOGETHER</p><h2>{type === "corporate" ? <>A proposal, crafted<br /><em>for your brand.</em></> : <>Tell us what you're<br /><em>celebrating.</em></>}</h2><p>Share your occasion, budget and delivery requirements with our gifting team.</p><a href="https://wa.me/919773137420" className="text-link dark"><Icon name="whatsapp" /> Or chat on WhatsApp</a></div><Form corporate={type === "corporate"} /></section>
     <section className="seo-copy section"><p className="eyebrow">UPHAARAM GIFTING</p><h2>{data.seoTitle}</h2><p>{data.seoCopy}</p></section>
     <WhatsAppCta />
   </main>;
@@ -336,15 +379,16 @@ function ShopPage() {
 }
 
 function CollectionPage({ initialCollection = "All Gifts" }: { initialCollection?: string }) {
-  const [filter, setFilter] = useState(initialCollection);
+  const [filter, setFilter] = useState(collectionNames.includes(initialCollection) ? initialCollection : "All Gifts");
   const [sort, setSort] = useState("Featured");
   const [under1000, setUnder1000] = useState(false);
   const [mobileFilters, setMobileFilters] = useState(false);
+  const filterRef = useDialog(mobileFilters, () => setMobileFilters(false));
   const visible = products.filter(product => (filter === "All Gifts" || product.collection === filter) && (!under1000 || product.price < 1000));
   if (sort === "low") visible.sort((a, b) => a.price - b.price);
   if (sort === "high") visible.sort((a, b) => b.price - a.price);
   const FilterPanel = ({ mobile = false }: { mobile?: boolean }) => <div className="filter-panel"><div className="filter-title"><span>FILTER GIFTS</span><button onClick={() => setMobileFilters(false)} aria-label="Close filters"><Icon name="close" /></button></div><div className="filter-group"><h3>Price</h3><label><input type="checkbox" checked={under1000} onChange={event => setUnder1000(event.target.checked)} /> Under ₹1,000</label></div><div className="filter-group"><h3>Collection</h3>{["All Gifts", ...collectionNames].map(name => <label key={name}><input type="radio" name={mobile ? "mobile-collection" : "desktop-collection"} checked={filter === name} onChange={() => setFilter(name)} /> {name}</label>)}</div></div>;
-  return <main className="inner-page shop-page"><section className="collection-hero compact"><div><p className="eyebrow">THE DIWALI COLLECTION</p><h1>Gifts, curated<br /><em>with intention.</em></h1><p>Explore Uphaaram’s Mini, Basic, Classic, Premium and Traditional collections. Customisation available.</p></div><img src={photos.hero} alt="Uphaaram Premium 10 × 10 Hamper" /></section><section className="catalog section"><div className="catalog-top"><p>Showing {visible.length} of {products.length} gifts</p><div><button className="mobile-filter-trigger" onClick={() => setMobileFilters(true)}>Filters <span>+</span></button><select aria-label="Sort products" value={sort} onChange={event => setSort(event.target.value)}><option value="Featured">Featured</option><option value="low">Price: Low to High</option><option value="high">Price: High to Low</option></select></div></div><div className="filter-chips">{["All Gifts", ...collectionNames].map(name => <button onClick={() => setFilter(name)} className={filter === name ? "active" : ""} key={name}>{name}</button>)}</div><div className="catalog-layout"><aside><FilterPanel /></aside><div className="catalog-products">{visible.length ? <div className="product-grid">{visible.map(product => <ProductCard key={product.id} product={product} />)}</div> : <p>No gifts match these filters. Try another collection or budget.</p>}</div></div><p className="catalog-note">Prices shown are from our Diwali brochure. Final customisation, availability, shipping and order total are confirmed before payment. Product designs and prints may vary.</p></section><div className={`filter-sheet ${mobileFilters ? "open" : ""}`}><FilterPanel mobile /><button className="btn btn-primary" onClick={() => setMobileFilters(false)}>Show {visible.length} Gifts</button></div></main>;
+  return <main className="inner-page shop-page"><section className="collection-hero compact"><div><p className="eyebrow">THE DIWALI COLLECTION</p><h1>Gifts, curated<br /><em>with intention.</em></h1><p>Explore Uphaaram’s Mini, Basic, Classic, Premium and Traditional collections. Customisation available.</p></div><img src={photos.hero} alt="Uphaaram Premium 10 × 10 Hamper" /></section><section className="catalog section"><div className="catalog-top"><p>Showing {visible.length} of {products.length} gifts</p><div><button className="mobile-filter-trigger" onClick={() => setMobileFilters(true)}>Filters <span>+</span></button><select aria-label="Sort products" value={sort} onChange={event => setSort(event.target.value)}><option value="Featured">Featured</option><option value="low">Price: Low to High</option><option value="high">Price: High to Low</option></select></div></div><div className="filter-chips">{["All Gifts", ...collectionNames].map(name => <button onClick={() => setFilter(name)} className={filter === name ? "active" : ""} key={name}>{name}</button>)}</div><div className="catalog-layout"><aside>{FilterPanel({})}</aside><div className="catalog-products">{visible.length ? <div className="product-grid">{visible.map(product => <ProductCard key={product.id} product={product} />)}</div> : <p>No gifts match these filters. Try another collection or budget.</p>}</div></div><p className="catalog-note">Prices shown are from our Diwali brochure. Final customisation, availability, shipping and order total are confirmed before payment. Product designs and prints may vary.</p></section>{mobileFilters && <button className="modal-backdrop" aria-label="Dismiss filters" onClick={() => setMobileFilters(false)} tabIndex={-1} />}<div ref={filterRef} role="dialog" aria-modal={mobileFilters || undefined} aria-label="Filter gifts" aria-hidden={!mobileFilters} inert={!mobileFilters} className={`filter-sheet ${mobileFilters ? "open" : ""}`}>{FilterPanel({ mobile: true })}<button className="btn btn-primary" onClick={() => setMobileFilters(false)}>Show {visible.length} Gifts</button></div></main>;
 }
 
 function ProductPage({ id = "premium-10x10" }: { id?: string }) {
@@ -359,7 +403,7 @@ function ProductPage({ id = "premium-10x10" }: { id?: string }) {
   };
   const views = [product.image, ...(product.gallery || [])];
   const enquiry = `https://wa.me/919773137420?text=${encodeURIComponent(`Hi Uphaaram, I’m interested in the ${product.name} (${product.collection}), listed at ${product.starting ? "from " : ""}${formatPrice(product.price)}.\n${message ? `Message card: ${message}\n` : ""}Please help me with availability and customisation.`)}`;
-  return <main className="product-page inner-page"><div className="breadcrumbs"><a href="#home">Home</a><span>/</span><a href="#collection">{product.collection}</a><span>/</span><b>{product.name}</b></div><section className="product-detail"><div className={`gallery ${views.length === 1 ? "single-image" : ""}`}>{views.length > 1 && <div className="thumbs">{views.map((image, index) => <button className={activeImage === image ? "active" : ""} onClick={() => setActiveImage(image)} key={image}><img src={image} alt={`${product.name} view ${index + 1}`} /></button>)}</div>}<div className="gallery-main"><img src={activeImage} alt={product.name} /><span>Customisation available</span></div></div><div className="product-summary"><p className="eyebrow">{product.collection}</p><h1>{product.name}</h1><div className="price">{product.starting ? "From " : ""}{formatPrice(product.price)}<span>Brochure price · final total confirmed on enquiry</span></div><p>{product.description}</p><div className="inside"><p>WHAT’S INCLUDED</p><div>{product.contents.map(item => <span key={item}>{item}</span>)}</div></div><label className="message-label">PERSONALISED MESSAGE<textarea value={message} onChange={event => setMessage(event.target.value)} placeholder="Write your message here..." /></label><a href={enquiry} className="btn btn-primary full-btn"><Icon name="whatsapp" /> Enquire to Order</a><p className="catalog-note">Designs and prints may vary. Ask us about personalisation and your preferred packaging.</p><div className="product-accordions">{Object.keys(detailCopy).map(title => <div className={openDetail === title ? "open" : ""} key={title}><button aria-expanded={openDetail === title} onClick={() => setOpenDetail(openDetail === title ? "" : title)}>{title}<span>{openDetail === title ? "−" : "+"}</span></button>{openDetail === title && <p>{detailCopy[title]}</p>}</div>)}</div></div></section><section className="section related"><SectionHeading eyebrow="CONTINUE EXPLORING" title={<>You may <em>also like</em></>} /><div className="product-grid">{products.filter(item => item.collection === product.collection && item.id !== product.id).slice(0, 3).map(item => <ProductCard product={item} key={item.id} />)}</div></section></main>;
+  return <main className="product-page inner-page"><div className="breadcrumbs"><a href="#home">Home</a><span>/</span><a href={`#category/${giftCategories.find(category => category.name === product.collection)?.slug}`}>{product.collection}</a><span>/</span><b>{product.name}</b></div><section className="product-detail"><div className={`gallery ${views.length === 1 ? "single-image" : ""}`}>{views.length > 1 && <div className="thumbs">{views.map((image, index) => <button aria-label={`Show ${product.name} photo ${index + 1}`} aria-pressed={activeImage === image} className={activeImage === image ? "active" : ""} onClick={() => setActiveImage(image)} key={image}><img src={image} alt={`${product.name} view ${index + 1}`} /></button>)}</div>}<div className="gallery-main"><img src={activeImage} alt={product.name} /><span>Customisation available</span></div></div><div className="product-summary"><p className="eyebrow">{product.collection}</p><h1>{product.name}</h1><div className="price">{product.starting ? "From " : ""}{formatPrice(product.price)}<span>Brochure price · final total confirmed on enquiry</span></div><p>{product.description}</p><div className="inside"><p>WHAT’S INCLUDED</p><div>{product.contents.map(item => <span key={item}>{item}</span>)}</div></div><label className="message-label">PERSONALISED MESSAGE<textarea value={message} onChange={event => setMessage(event.target.value)} placeholder="Write your message here..." /></label><a href={enquiry} className="btn btn-primary full-btn"><Icon name="whatsapp" /> Enquire to Order</a><p className="catalog-note">Designs and prints may vary. Ask us about personalisation and your preferred packaging.</p><div className="product-accordions">{Object.keys(detailCopy).map(title => <div className={openDetail === title ? "open" : ""} key={title}><button aria-expanded={openDetail === title} onClick={() => setOpenDetail(openDetail === title ? "" : title)}>{title}<span>{openDetail === title ? "−" : "+"}</span></button>{openDetail === title && <p>{detailCopy[title]}</p>}</div>)}</div></div></section><section className="section related"><SectionHeading eyebrow="CONTINUE EXPLORING" title={<>You may <em>also like</em></>} /><div className="product-grid">{products.filter(item => item.collection === product.collection && item.id !== product.id).slice(0, 3).map(item => <ProductCard product={item} key={item.id} />)}</div></section></main>;
 }
 
 function ContactPage() {
@@ -387,13 +431,14 @@ function FaqPage() {
 
 function SearchPage() {
   const [query, setQuery] = useState("");
-  const results = query ? products.filter(p => `${p.name} ${p.collection} ${p.contents.join(" ")} Diwali festive hamper`.toLowerCase().includes(query.toLowerCase())) : products.slice(0, 4);
-  return <main className="search-page inner-page"><section className="simple-hero"><p className="eyebrow">DISCOVER</p><h1>Find the perfect <em>gift.</em></h1><p>Search by occasion, recipient, collection or product.</p><div className="search-box"><input value={query} onChange={e => setQuery(e.target.value)} autoFocus placeholder="Try ‘festive hamper’ or ‘wedding’" /><button aria-label="Search"><Icon name="search" /></button></div><div className="search-suggestions"><span>POPULAR:</span>{["Diwali", "Wedding", "Under ₹1,000", "Corporate"].map(term => <button onClick={() => setQuery(term)} key={term}>{term}</button>)}</div></section><section className="section search-results"><div className="catalog-top"><p>{query ? `${results.length} results for “${query}”` : "Popular gifts right now"}</p></div>{results.length ? <div className="product-grid">{results.map((product, index) => <ProductCard product={product} key={`${product.name}-${index}`} />)}</div> : <div className="no-results"><Icon name="search" size={32} /><h2>No gifts found</h2><p>Try a different occasion, collection or recipient.</p><ButtonLink href="#collection">Explore All Gifts</ButtonLink></div>}</section></main>;
+  const results = searchProducts(query);
+  return <main className="search-page inner-page"><section className="simple-hero"><p className="eyebrow">DISCOVER</p><h1>Find the perfect <em>gift.</em></h1><p>Search our brochure by product, collection, contents or budget.</p><form className="search-box" onSubmit={event => { event.preventDefault(); document.getElementById("search-results")?.scrollIntoView({ behavior: "smooth" }); }}><input aria-label="Search gifts" value={query} onChange={event => setQuery(event.target.value)} autoFocus placeholder="Try ‘cashews’, ‘mini’ or ‘under ₹1,000’" /><button type="submit" aria-label="Search"><Icon name="search" /></button></form><div className="search-suggestions"><span>TRY:</span>{["Diwali", "Mini", "Under ₹1,000", "Toran"].map(term => <button onClick={() => setQuery(term)} key={term}>{term}</button>)}</div></section><section id="search-results" className="section search-results"><div className="catalog-top"><p role="status">{query.trim() ? `${results.length} results for “${query.trim()}”` : `All ${results.length} gifts`}</p></div>{results.length ? <div className="product-grid">{results.map(product => <ProductCard product={product} key={product.id} />)}</div> : <div className="no-results"><Icon name="search" size={32} /><h2>No gifts found</h2><p>Try a different product, ingredient or collection.</p><button className="btn btn-primary" onClick={() => setQuery("")}>Clear search</button></div>}</section></main>;
 }
 
 function WishlistPage() {
-  const [saved, setSaved] = useState(collections.slice(0, 3));
-  return <main className="wishlist-page inner-page"><section className="simple-hero"><p className="eyebrow">SAVED FOR LATER</p><h1>Your saved <em>gifts.</em></h1><p>A thoughtful shortlist, ready when you are.</p></section><section className="section saved-section"><div className="catalog-top"><p>{saved.length} saved gifts</p><button onClick={() => setSaved([])}>Clear all</button></div>{saved.length ? <div className="saved-grid">{saved.map(product => <div className="saved-item" key={product.name}><ProductCard product={product} /><button onClick={() => setSaved(saved.filter(item => item.name !== product.name))}>Remove</button></div>)}</div> : <div className="no-results"><Icon name="heart" size={34} /><h2>Your wishlist is waiting</h2><p>Save gifts you love and return to them anytime.</p><ButtonLink href="#collection">Explore Gifts</ButtonLink></div>}</section><WhatsAppCta /></main>;
+  const { saved: savedIds, toggle, clear } = useContext(SavedGiftsContext);
+  const saved = products.filter(product => savedIds.includes(product.id));
+  return <main className="wishlist-page inner-page"><section className="simple-hero"><p className="eyebrow">SAVED FOR LATER</p><h1>Your saved <em>gifts.</em></h1><p>A thoughtful shortlist, ready when you are.</p></section><section className="section saved-section"><div className="catalog-top"><p>{saved.length} saved gifts</p><button onClick={clear} disabled={!saved.length}>Clear all</button></div>{saved.length ? <div className="saved-grid">{saved.map(product => <div className="saved-item" key={product.name}><ProductCard product={product} /><button onClick={() => toggle(product.id)}>Remove</button></div>)}</div> : <div className="no-results"><Icon name="heart" size={34} /><h2>Your wishlist is waiting</h2><p>Save gifts you love and return to them anytime.</p><ButtonLink href="#collection">Explore Gifts</ButtonLink></div>}</section><WhatsAppCta /></main>;
 }
 
 function LegalPage({ type }: { type: "privacy" | "terms" }) {
@@ -407,42 +452,52 @@ function Footer() {
     ["ABOUT", ["Our Story", "Instagram", "Craft & Care"]],
   ];
   const footerRoute: Record<string, string> = { Collections: "shop", "Festive Gifts": "festive", "Wedding Gifts": "wedding", "Corporate Gifts": "corporate", "Personalised Hampers": "custom", Contact: "contact", Customisation: "custom", FAQs: "faq", "Delivery Information": "faq", "Our Story": "about", Instagram: "https://instagram.com/uphaaram.gifting", "Craft & Care": "about" };
-  return <footer><div className="footer-top"><div className="footer-brand"><Logo light /><p>More than gifts, emotions<br />beautifully curated.</p></div>{columns.map(([title, items]) => <div className="footer-column" key={title as string}><h3>{title}</h3>{(items as string[]).map(item => <a href={footerRoute[item].startsWith("http") ? footerRoute[item] : `#${footerRoute[item]}`} key={item}>{item}</a>)}</div>)}<div className="footer-contact"><h3>CONTACT</h3><a href="mailto:uphaaram.gifting@gmail.com">uphaaram.gifting@gmail.com</a><a href="tel:+919773137420">+91 97731 37420</a><a href="https://instagram.com/uphaaram.gifting">@uphaaram.gifting</a><p>Vadodara, Gujarat, India<br />Pan India Shipping Available</p></div></div><div className="newsletter"><div><p>A little celebration,<br /><em>delivered to your inbox.</em></p></div><form onSubmit={e => e.preventDefault()}><input type="email" placeholder="Your email address" aria-label="Email address" /><button aria-label="Subscribe"><Icon name="arrow" /></button></form></div><div className="footer-bottom"><span>© {new Date().getFullYear()} UPHAARAM. ALL RIGHTS RESERVED.</span><div><a href="#privacy">Privacy</a><a href="#terms">Terms</a></div><span>HANDCRAFTED WITH CARE IN INDIA</span></div></footer>;
+  return <footer><div className="footer-top"><div className="footer-brand"><Logo light /><p>More than gifts, emotions<br />beautifully curated.</p></div>{columns.map(([title, items]) => <div className="footer-column" key={title as string}><h3>{title}</h3>{(items as string[]).map(item => <a href={footerRoute[item].startsWith("http") ? footerRoute[item] : `#${footerRoute[item]}`} key={item}>{item}</a>)}</div>)}<div className="footer-contact"><h3>CONTACT</h3><a href="mailto:uphaaram.gifting@gmail.com">uphaaram.gifting@gmail.com</a><a href="tel:+919773137420">+91 97731 37420</a><a href="https://instagram.com/uphaaram.gifting">@uphaaram.gifting</a><p>Vadodara, Gujarat, India<br />Pan India Shipping Available</p></div></div><div className="newsletter"><div><p>A little inspiration,<br /><em>for your next celebration.</em></p></div><ButtonLink href="https://instagram.com/uphaaram.gifting" secondary light>Explore on Instagram</ButtonLink></div><div className="footer-bottom"><span>© {new Date().getFullYear()} UPHAARAM. ALL RIGHTS RESERVED.</span><div><a href="#privacy">Privacy</a><a href="#terms">Terms</a></div><span>HANDCRAFTED WITH CARE IN INDIA</span></div></footer>;
 }
 
 function App() {
-  const [route, setRoute] = useState(() => window.location.hash.slice(1) || "home");
+  const [location, setLocation] = useState(() => readLocation(window.location.hash));
+  const route = location.page;
+  const [saved, setSaved] = useState<string[]>(() => { try { return readSavedGifts(localStorage.getItem("uphaaram-saved-gifts")); } catch { return []; } });
+  useEffect(() => { try { localStorage.setItem("uphaaram-saved-gifts", JSON.stringify(saved)); } catch { /* Saved gifts still work for this visit when storage is unavailable. */ } }, [saved]);
   useEffect(() => {
-    const onHash = () => {
-      const next = window.location.hash.slice(1) || "home";
-      if (next === "enquiry" || next === "occasions") {
-        window.requestAnimationFrame(() => document.getElementById(next)?.scrollIntoView({ behavior: "smooth" }));
-        return;
-      }
-      setRoute(next);
-      window.scrollTo({ top: 0, behavior: "smooth" });
+    const onHash = () => setLocation(readLocation(window.location.hash));
+    const onSameSection = (event: MouseEvent) => {
+      const anchor = (event.target as HTMLElement).closest("a");
+      if (anchor?.getAttribute("href") === window.location.hash && readLocation(window.location.hash).section) { event.preventDefault(); onHash(); }
     };
+    const onStorage = (event: StorageEvent) => { if (event.key === "uphaaram-saved-gifts") setSaved(readSavedGifts(event.newValue)); };
     window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
+    window.addEventListener("storage", onStorage);
+    document.addEventListener("click", onSameSection);
+    return () => { window.removeEventListener("hashchange", onHash); window.removeEventListener("storage", onStorage); document.removeEventListener("click", onSameSection); };
   }, []);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const target = location.section && document.getElementById(location.section);
+      if (target) target.scrollIntoView({ behavior: "instant", block: "start" });
+      else window.scrollTo({ top: 0, behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [location]);
   const page = useMemo(() => {
     if (route === "home") return <Home />;
     if (route === "shop") return <ShopPage />;
     if (route.startsWith("category/")) return <CategoryPage key={route} slug={route.slice(9)} />;
     if (route === "collection" || route === "festive-shop") return <CollectionPage />;
-    if (route.startsWith("collection/")) return <CollectionPage key={route} initialCollection={decodeURIComponent(route.slice(11))} />;
+    if (route.startsWith("collection/")) return <CollectionPage key={route} initialCollection={decodeCollection(route.slice(11)) || "All Gifts"} />;
     if (route === "product") return <ProductPage />;
     if (route.startsWith("product/")) return <ProductPage key={route} id={route.slice(8)} />;
-    if (route in pageData) return <EditorialPage type={route as keyof typeof pageData} />;
+    if (Object.prototype.hasOwnProperty.call(pageData, route)) return <EditorialPage key={route} type={route as keyof typeof pageData} />;
     if (route === "about") return <AboutPage />;
     if (route === "contact") return <ContactPage />;
     if (route === "faq") return <FaqPage />;
     if (route === "search") return <SearchPage />;
     if (route === "wishlist") return <WishlistPage />;
     if (route === "privacy" || route === "terms") return <LegalPage type={route} />;
-    return <Home />;
+    return <main className="simple-page"><h1>Page not found</h1><p>Explore our gifting collections or get in touch.</p><ButtonLink href="#shop">Explore Gifts</ButtonLink></main>;
   }, [route]);
-  return <><Header />{page}<Footer /><a href="https://wa.me/919773137420" className="floating-whatsapp" aria-label="Chat with Uphaaram on WhatsApp"><Icon name="whatsapp" size={24} /><span>Let's curate</span></a></>;
+  return <SavedGiftsContext.Provider value={{ saved, toggle: id => setSaved(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]), clear: () => setSaved([]) }}><a className="skip-link" href="#page-content" onClick={event => { event.preventDefault(); document.getElementById("page-content")?.focus(); }}>Skip to content</a><Header /><div id="page-content" tabIndex={-1}>{page}</div><Footer /><a href="https://wa.me/919773137420" className="floating-whatsapp" aria-label="Chat with Uphaaram on WhatsApp"><Icon name="whatsapp" size={24} /><span>Let's curate</span></a></SavedGiftsContext.Provider>;
 }
 
 export default App;

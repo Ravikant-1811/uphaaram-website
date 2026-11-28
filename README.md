@@ -93,3 +93,9 @@ Maintained by [Ravikant-1811](https://github.com/Ravikant-1811).
 - Contact forms prepare an email to uphaaram.gifting@gmail.com using the visitor’s email app. No backend email service is configured.
 - `public/assets/brand/uphaaram-logo.png` is the original logo from the supplied brand guidelines. `public/assets/products/` contains extracted brochure photography.
 - Traditional product prices are starting prices. Some brochure descriptions conflict with their size headings; names follow the headings and descriptions avoid repeating conflicting dimensions.
+
+## UI regression checks
+
+Run `pnpm test` (Node 22.6+ with experimental TypeScript stripping, or Node 24+), then `pnpm exec tsc --noEmit` and `pnpm build`. See `docs/ui-audit.md` for verified fixes and integration limits.
+
+Saved gifts persist in local storage on the visitor’s device. Search supports ingredients, collection words and budgets such as `Under ₹1,000`. Hamper selections are included in the WhatsApp enquiry. Enquiry deep links retain their page using `?section=enquiry` within the hash.
